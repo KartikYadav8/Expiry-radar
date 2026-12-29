@@ -1,0 +1,16 @@
+{
+  "name": "Expiry Radar",
+  "short_name": "ExpiryRadar",
+  "description": "Expiry Tracking and Alert System for Groceries and Medicines",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f3ed",
+  "theme_color": "#185a3d",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
