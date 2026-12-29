@@ -30,7 +30,11 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
   const [contrast, setContrast] = useState(1.45);
   const [threshold, setThreshold] = useState(0);
   const [stripCrop, setStripCrop] = useState(false);
+  const [customCrop, setCustomCrop] = useState(null); // normalized { x, y, w, h }
+  const [dragStart, setDragStart] = useState(null);
+  const [dragRect, setDragRect] = useState(null);
   const [invertColors, setInvertColors] = useState(false);
+  const [dotMatrixMode, setDotMatrixMode] = useState(false);
   const [dateOrder, setDateOrder] = useState('DMY');
 
   const [scanning, setScanning] = useState(false);
@@ -52,25 +56,36 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
     return () => stopCamera();
   }, []);
 
+  const activeCrop = customCrop
+    ? customCrop
+    : stripCrop
+      ? { x: 0.06, y: 0.28, w: 0.88, h: 0.44 }
+      : { x: 0, y: 0, w: 1, h: 1 };
+
   // Re-render preprocessed preview whenever image or controls change
   useEffect(() => {
     if (!imageEl || !previewCanvasRef.current) return;
-    const crop = stripCrop ? { x: 0.06, y: 0.28, w: 0.88, h: 0.44 } : { x: 0, y: 0, w: 1, h: 1 };
     const processed = preprocessImageToCanvas(imageEl, {
       rotation,
-      crop,
+      crop: activeCrop,
       grayscale: true,
       contrast,
-      threshold,
+      threshold: dotMatrixMode ? 0 : threshold,
+      adaptiveThreshold: dotMatrixMode,
+      adaptiveOffset: 15,
       invert: invertColors,
+      dilate: dotMatrixMode ? 2 : 0,
+      erode: dotMatrixMode ? 1 : 0,
+      dewarp: dotMatrixMode,
       maxWidth: 1100,
+      minWidth: dotMatrixMode ? 900 : 800,
     });
     const target = previewCanvasRef.current;
     target.width = processed.width;
     target.height = processed.height;
     const ctx = target.getContext('2d');
     ctx.drawImage(processed, 0, 0);
-  }, [imageEl, rotation, contrast, threshold, stripCrop, invertColors]);
+  }, [imageEl, rotation, contrast, threshold, stripCrop, customCrop, invertColors, dotMatrixMode]);
 
   // Re-parse candidates when date order changes after a scan
   useEffect(() => {
@@ -103,6 +118,8 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
       const img = await loadImageElement(url);
       setImageEl(img);
       setRotation(0);
+      setCustomCrop(null);
+      setDragRect(null);
     } catch {
       setScanResult({
         text: '',
@@ -153,6 +170,8 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
       const img = await loadImageElement(dataUrl);
       setImageEl(img);
       setRotation(0);
+      setCustomCrop(null);
+      setDragRect(null);
       setScanResult(null);
       setSelectedIso('');
       setLoggedOutcome(false);
@@ -173,15 +192,14 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
     setLoggedOutcome(false);
     setProgress({ status: 'Preparing image…', progress: 0.05 });
 
-    const crop = stripCrop ? { x: 0.06, y: 0.28, w: 0.88, h: 0.44 } : { x: 0, y: 0, w: 1, h: 1 };
-
     try {
       const result = await scanImageMultiPass(imageEl, {
         rotation,
-        crop,
+        crop: activeCrop,
         contrast,
         threshold,
         invert: invertColors,
+        dotMatrix: dotMatrixMode,
         order: dateOrder,
         onProgress: setProgress,
       });
@@ -222,6 +240,55 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
       correct: wasCorrect,
     });
     setLoggedOutcome(true);
+  };
+
+  const getNormPoint = (e) => {
+    const rect = previewCanvasRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return null;
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    return { x, y };
+  };
+
+  const handleCropPointerDown = (e) => {
+    if (scanning) return;
+    const pt = getNormPoint(e);
+    if (!pt) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setDragStart(pt);
+    setDragRect({ x: pt.x, y: pt.y, w: 0, h: 0 });
+  };
+
+  const handleCropPointerMove = (e) => {
+    if (!dragStart) return;
+    const pt = getNormPoint(e);
+    if (!pt) return;
+    setDragRect({
+      x: Math.min(dragStart.x, pt.x),
+      y: Math.min(dragStart.y, pt.y),
+      w: Math.abs(pt.x - dragStart.x),
+      h: Math.abs(pt.y - dragStart.y),
+    });
+  };
+
+  const handleCropPointerUp = () => {
+    if (!dragStart || !dragRect) {
+      setDragStart(null);
+      setDragRect(null);
+      return;
+    }
+    if (dragRect.w >= 0.08 && dragRect.h >= 0.08) {
+      const base = activeCrop;
+      setCustomCrop({
+        x: base.x + dragRect.x * base.w,
+        y: base.y + dragRect.y * base.h,
+        w: dragRect.w * base.w,
+        h: dragRect.h * base.h,
+      });
+      setStripCrop(false);
+    }
+    setDragStart(null);
+    setDragRect(null);
   };
 
   return (
@@ -296,8 +363,34 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
 
       {imageEl && !liveCamera && (
         <div>
-          <div className="ocr-preview-wrap">
+          <p className="field-hint" style={{ marginTop: 0, marginBottom: 6 }}>
+            Tip: drag a box over just the date to crop out background texture or borders.
+          </p>
+          <div
+            className="ocr-preview-wrap"
+            style={{ position: 'relative', touchAction: 'none', cursor: 'crosshair' }}
+            onPointerDown={handleCropPointerDown}
+            onPointerMove={handleCropPointerMove}
+            onPointerUp={handleCropPointerUp}
+            onPointerCancel={handleCropPointerUp}
+          >
             <canvas ref={previewCanvasRef} aria-label="Preprocessed date image preview" />
+            {dragRect && dragRect.w > 0.01 && dragRect.h > 0.01 && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: 'absolute',
+                  left: `${dragRect.x * 100}%`,
+                  top: `${dragRect.y * 100}%`,
+                  width: `${dragRect.w * 100}%`,
+                  height: `${dragRect.h * 100}%`,
+                  border: '2px solid #1b8a5a',
+                  background: 'rgba(27, 138, 90, 0.18)',
+                  pointerEvents: 'none',
+                  borderRadius: 4,
+                }}
+              />
+            )}
           </div>
 
           <div className="controls-box">
@@ -345,13 +438,35 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
                 Invert (light text)
               </label>
 
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={dotMatrixMode}
+                  onChange={(e) => setDotMatrixMode(e.target.checked)}
+                />
+                Dot-matrix boost
+              </label>
+
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => setRotation((r) => (r + 90) % 360)}
+                onClick={() => {
+                  setRotation((r) => (r + 90) % 360);
+                  setCustomCrop(null);
+                }}
               >
                 <RotateCw size={14} /> Rotate
               </button>
+
+              {customCrop && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setCustomCrop(null)}
+                >
+                  Reset crop
+                </button>
+              )}
             </div>
 
             <div className="control-line">

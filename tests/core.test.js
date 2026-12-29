@@ -177,6 +177,16 @@ test('OCR date parser handles real-world noisy packaging text without matching p
   const dual = extractDatesFromText('MFG 01/02/2026 EXP 01/02/2027', 'DMY');
   assert.equal(dual[0].iso, '2027-02-01');
   assert.equal(dual[0].label, 'expiry');
+  // Unlabeled bottle dot-matrix lines: ignores HH:MM timestamp and prefers later expiry date
+  const bottle = extractDatesFromText('24.06.25 06:33 2\n12.07.25 L319 10342', 'DMY');
+  assert.equal(bottle[0].iso, '2025-07-12');
+  assert.ok(!bottle.some((c) => c.raw === '06:33'), 'HH:MM timestamp must not match as MM/YY date');
+  // Compact 8-digit metal can bottom dates (PROD + EXP including 2010-2019 years)
+  const canLid = extractDatesFromText('PROD 28012015\nEXP 28012018', 'DMY');
+  assert.equal(canLid[0].iso, '2018-01-28');
+  assert.equal(canLid[0].label, 'expiry');
+  assert.equal(canLid[1].iso, '2015-01-28');
+  assert.equal(canLid[1].label, 'mfg');
 });
 
 test('Recipe matching returns top 2 recipes without double-counting sauce as fresh produce', () => {

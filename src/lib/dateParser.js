@@ -26,7 +26,7 @@ const MONTHS = {
 const EXP_HINT_RE =
   /\b(?:exp|expy|exp\.?\s*dt|ex\.?\s*dt|e\.?\s*dt|expiry|expires|use\s*by|use\s*before|best\s*before|b\.?\s*b\.?\s*e?|ub|ed)\b/gi;
 const MFG_HINT_RE =
-  /\b(?:mfg|mfd|m\.?\s*f\.?\s*g|m\.?\s*d|pkd|p\.?\s*k\.?\s*d|packed|date\s*of\s*mfg|dom|pd)\b/gi;
+  /\b(?:mfg|mfd|m\.?\s*f\.?\s*g|m\.?\s*d|pkd|p\.?\s*k\.?\s*d|packed|prod|prd|produced|production|date\s*of\s*mfg|dom|pd)\b/gi;
 const PRICE_HINT_RE = /(?:mrp|rs\.?|inr|₹|price|rate)(?:\s+(?:rs\.?|inr|₹))?\s*[:\-]?\s*$/i;
 const DIGIT_CHAR = '[0-9OQDILl|!iZzSsGgB]';
 const Y20 = '[2Zz][0OoQD]';
@@ -275,9 +275,9 @@ export function extractDatesFromText(rawText, order = 'DMY') {
     }
   }
 
-  // 5a. Month-only numeric reversed: "2027/01", "2027-06"
+  // 5a. Month-only numeric reversed: "2027/01", "2027-06" (excludes ':' so timestamps never match)
   const yMmRe = new RegExp(
-    `(?<![0-9])(${Y20}${DIGIT_CHAR}{2})\\s*[-/.\\\\|:]\\s*(${DIGIT_CHAR}{1,2})(?![0-9])`,
+    `(?<![0-9])(${Y20}${DIGIT_CHAR}{2})\\s*[-/.\\\\|]\\s*(${DIGIT_CHAR}{1,2})(?![0-9])`,
     'g'
   );
   for (const m of text.matchAll(yMmRe)) {
@@ -289,14 +289,25 @@ export function extractDatesFromText(rawText, order = 'DMY') {
     }
   }
 
-  // 5b. Month-only numeric: "06/2027", "12-26", "01|2027" (defaults to last day of month)
+  // 5b. Month-only numeric: "06/2027", "12-26", "01|2027" (excludes ':' so HH:MM times never match)
   const mmYRe = new RegExp(
-    `(?<![0-9])(${DIGIT_CHAR}{1,2})\\s*[-/.\\\\|:]\\s*(${Y20}${DIGIT_CHAR}{2}|[2-4]${DIGIT_CHAR})(?![0-9])`,
+    `(?<![0-9])(${DIGIT_CHAR}{1,2})\\s*[-/.\\\\|]\\s*(${Y20}${DIGIT_CHAR}{2}|[2-4]${DIGIT_CHAR})(?![0-9])`,
     'g'
   );
   for (const m of text.matchAll(mmYRe)) {
-    const month = Number(normalizeDigits(m[1]));
-    const year = normalizeYear(m[2]);
+    const rawMonth = m[1];
+    const rawYear = m[2];
+    const ctx = classifyContext(text, m.index);
+    // Reject noisy letter-to-digit substitutions in unlabeled short MM/YY dates to avoid fake guesses
+    if (
+      ctx.label === 'unknown' &&
+      rawYear.length === 2 &&
+      (!/^\d+$/.test(rawMonth) || !/^\d+$/.test(rawYear))
+    ) {
+      continue;
+    }
+    const month = Number(normalizeDigits(rawMonth));
+    const year = normalizeYear(rawYear);
     if (year >= 2000 && year <= 2100 && month >= 1 && month <= 12) {
       const iso = lastDayOfMonthIso(year, month);
       pushCandidate(m.index, m.index + m[0].length, m[0], iso, true, 5);
@@ -317,9 +328,9 @@ export function extractDatesFromText(rawText, order = 'DMY') {
     }
   }
 
-  // 6. Compact unseparated 8-digit / 6-digit dates ONLY when immediately labeled (e.g. "EXP 02012027")
+  // 6. Compact unseparated 8-digit / 6-digit dates ONLY when immediately labeled (e.g. "EXP 02012027", "EXP 28012018")
   const compactRe = new RegExp(
-    `(?<![0-9])(${DIGIT_CHAR}{2})(${DIGIT_CHAR}{2})(${Y20}[2-4]${DIGIT_CHAR}|[2-4]${DIGIT_CHAR})(?![0-9])`,
+    `(?<![0-9])(${DIGIT_CHAR}{2})(${DIGIT_CHAR}{2})(${Y20}[0-4]${DIGIT_CHAR}|[0-4]${DIGIT_CHAR})(?![0-9])`,
     'g'
   );
   for (const m of text.matchAll(compactRe)) {
@@ -328,6 +339,7 @@ export function extractDatesFromText(rawText, order = 'DMY') {
     const a = Number(normalizeDigits(m[1]));
     const b = Number(normalizeDigits(m[2]));
     const year = normalizeYear(m[3]);
+    if (m[3].length === 2 && (year < 2015 || year > 2049)) continue;
     const day = order === 'DMY' ? a : b;
     const month = order === 'DMY' ? b : a;
     const iso = buildIso(year, month, day);
