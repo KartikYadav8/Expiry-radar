@@ -11,7 +11,7 @@ import {
   ThumbsUp,
   ThumbsDown,
 } from 'lucide-react';
-import { loadImageElement, preprocessImageToCanvas, scanCanvasForDates } from '../lib/ocr.js';
+import { loadImageElement, preprocessImageToCanvas, scanImageMultiPass } from '../lib/ocr.js';
 import { extractDatesFromText } from '../lib/dateParser.js';
 import { formatDisplayDate } from '../lib/expiry.js';
 
@@ -30,6 +30,7 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
   const [contrast, setContrast] = useState(1.45);
   const [threshold, setThreshold] = useState(0);
   const [stripCrop, setStripCrop] = useState(false);
+  const [invertColors, setInvertColors] = useState(false);
   const [dateOrder, setDateOrder] = useState('DMY');
 
   const [scanning, setScanning] = useState(false);
@@ -61,6 +62,7 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
       grayscale: true,
       contrast,
       threshold,
+      invert: invertColors,
       maxWidth: 1100,
     });
     const target = previewCanvasRef.current;
@@ -68,7 +70,7 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
     target.height = processed.height;
     const ctx = target.getContext('2d');
     ctx.drawImage(processed, 0, 0);
-  }, [imageEl, rotation, contrast, threshold, stripCrop]);
+  }, [imageEl, rotation, contrast, threshold, stripCrop, invertColors]);
 
   // Re-parse candidates when date order changes after a scan
   useEffect(() => {
@@ -164,15 +166,22 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
   };
 
   const handleRunScan = async () => {
-    if (!previewCanvasRef.current || scanning) return;
+    if (!imageEl || scanning) return;
     setScanning(true);
     setScanResult(null);
     setSelectedIso('');
     setLoggedOutcome(false);
     setProgress({ status: 'Preparing image…', progress: 0.05 });
 
+    const crop = stripCrop ? { x: 0.06, y: 0.28, w: 0.88, h: 0.44 } : { x: 0, y: 0, w: 1, h: 1 };
+
     try {
-      const result = await scanCanvasForDates(previewCanvasRef.current, {
+      const result = await scanImageMultiPass(imageEl, {
+        rotation,
+        crop,
+        contrast,
+        threshold,
+        invert: invertColors,
         order: dateOrder,
         onProgress: setProgress,
       });
@@ -327,6 +336,15 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
                 High-contrast B&amp;W
               </label>
 
+              <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={invertColors}
+                  onChange={(e) => setInvertColors(e.target.checked)}
+                />
+                Invert (light text)
+              </label>
+
               <button
                 type="button"
                 className="btn btn-sm"
@@ -407,11 +425,13 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
                 <div>
                   <p className="alert-title">No valid date found</p>
                   <p className="alert-text">
-                    Try enabling &ldquo;Focus center strip&rdquo;, increasing contrast, or type the date manually.
+                    {scanResult.text.trim()
+                      ? 'Text was read, but no clear expiry date matched. Try cropping tightly around the date, rotating if sideways, or type it manually.'
+                      : 'No readable text was detected even after glare, light-on-dark, and dot-matrix cleanup. Take a closer, well-lit photo focused just on the printed date, or type it manually.'}
                   </p>
                   {scanResult.text.trim() && (
                     <p className="field-hint" style={{ marginTop: 6 }}>
-                      OCR saw: <code>{scanResult.text.replace(/\s+/g, ' ').trim().slice(0, 100)}</code>
+                      OCR saw: <code>{scanResult.text.replace(/\s+/g, ' ').trim().slice(0, 180)}</code>
                     </p>
                   )}
                   <div className="alert-actions">
@@ -435,6 +455,9 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
                   </div>
                   <p className="card-subtitle">
                     Tap confirm below to review or edit before saving.
+                    {scanResult.usedFallbackPass && scanResult.passUsed
+                      ? ` (Enhanced with ${scanResult.passUsed})`
+                      : ''}
                   </p>
 
                   {activeCandidate?.monthOnly && (

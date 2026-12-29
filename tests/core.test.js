@@ -154,6 +154,31 @@ test('OCR date parser handles Indian DMY order, EXP hints, dot-matrix errors, an
   assert.equal(empty.length, 0);
 });
 
+test('OCR date parser handles real-world noisy packaging text without matching prices', () => {
+  // Attached label with no space
+  assert.equal(extractDatesFromText('EXP30/12/2026', 'DMY')[0].iso, '2026-12-30');
+  // Space-separated dot-matrix date with missing slashes
+  assert.equal(extractDatesFromText('USE BY 02 01 2027', 'DMY')[0].iso, '2027-01-02');
+  // Noisy separators (|, :)
+  assert.equal(extractDatesFromText('EXP: 15|01|2027', 'DMY')[0].iso, '2027-01-15');
+  assert.equal(extractDatesFromText('BB 08:03:27', 'DMY')[0].iso, '2027-03-08');
+  // Joined named month + OCR typo in year/month
+  assert.equal(extractDatesFromText('BB15JAN2O27', 'DMY')[0].iso, '2027-01-15');
+  assert.equal(extractDatesFromText('EXP 0EC 2026', 'DMY')[0].iso, '2026-12-31');
+  assert.equal(extractDatesFromText('BEST BEFORE 5EP 2027', 'DMY')[0].iso, '2027-09-30');
+  assert.equal(extractDatesFromText('EXP 2027/04', 'DMY')[0].iso, '2027-04-30');
+  assert.equal(extractDatesFromText('EXP 2027 JAN', 'DMY')[0].iso, '2027-01-31');
+  assert.equal(extractDatesFromText('EXP JAN 15, 2027', 'DMY')[0].iso, '2027-01-15');
+  // Compact 8-digit date when labeled
+  assert.equal(extractDatesFromText('EXP 02012027', 'DMY')[0].iso, '2027-01-02');
+  // Does not misread MRP price as a month/year date
+  assert.equal(extractDatesFromText('MRP Rs. 12.25 incl. of all taxes', 'DMY').length, 0);
+  // Prioritizes EXP over MFG even when MFG appears earlier in the same window
+  const dual = extractDatesFromText('MFG 01/02/2026 EXP 01/02/2027', 'DMY');
+  assert.equal(dual[0].iso, '2027-02-01');
+  assert.equal(dual[0].label, 'expiry');
+});
+
 test('Recipe matching returns top 2 recipes without double-counting sauce as fresh produce', () => {
   const today = '2026-12-29';
   const items = [
