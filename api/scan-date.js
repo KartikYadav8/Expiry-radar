@@ -6,12 +6,14 @@
  *
  * Environment variables (set in Vercel Project Settings -> Environment Variables):
  * - GEMINI_API_KEY (required) — NEVER hardcode or expose with a VITE_ prefix
- * - GEMINI_MODEL   (optional, default: gemini-3.8-flash)
+ * - GEMINI_MODEL   (optional, default: gemini-flash-lite-latest)
  */
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const MAX_BASE64_LENGTH = 5_500_000; // ~4 MB decoded image
+const PER_MODEL_TIMEOUT_MS = 8500;
+const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
 function isValidIsoDate(iso) {
   if (typeof iso !== 'string' || !ISO_DATE_RE.test(iso)) return false;
@@ -111,8 +113,8 @@ export default async function handler(req, res) {
     return res.status(413).json({ error: 'Image is too large. Please upload a smaller or cropped photo.' });
   }
 
-  const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const preferredModel = (process.env.GEMINI_MODEL || 'gemini-flash-lite-latest').trim();
+  const modelQueue = Array.from(new Set([preferredModel, ...FALLBACK_MODELS]));
 
   const prompt = [
     'You are an OCR specialist for grocery and medicine packaging expiry dates.',
@@ -129,63 +131,88 @@ export default async function handler(req, res) {
     '{"rawText":"short transcription of relevant date lines","dates":[{"iso":"YYYY-MM-DD","raw":"exact printed text","monthOnly":false,"label":"expiry"}]}',
   ].join('\n');
 
-  try {
-    const apiResp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
+  const requestBody = JSON.stringify({
+    contents: [
+      {
+        parts: [
+          { text: prompt },
           {
-            parts: [
-              { text: prompt },
-              {
-                inlineData: {
-                  mimeType,
-                  data: imageBase64,
-                },
-              },
-            ],
+            inlineData: {
+              mimeType,
+              data: imageBase64,
+            },
           },
         ],
-        generationConfig: {
-          temperature: 0,
-          responseMimeType: 'application/json',
+      },
+    ],
+    generationConfig: {
+      temperature: 0,
+      responseMimeType: 'application/json',
+    },
+  });
+
+  let lastError = 'Failed to contact AI vision service.';
+  let lastStatus = 502;
+
+  for (const model of modelQueue) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PER_MODEL_TIMEOUT_MS);
+
+    try {
+      const apiResp = await fetch(endpoint, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      }),
-    });
-
-    const payload = await apiResp.json().catch(() => null);
-    if (!apiResp.ok) {
-      const msg = payload?.error?.message || `Gemini API returned HTTP ${apiResp.status}.`;
-      return res.status(apiResp.status >= 500 ? 502 : apiResp.status).json({ error: msg });
-    }
-
-    const parts = payload?.candidates?.[0]?.content?.parts || [];
-    const modelText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim();
-    const parsed = extractJsonObject(modelText);
-
-    if (!parsed) {
-      return res.status(502).json({
-        error: 'AI response could not be parsed. Please try again or enter the date manually.',
+        body: requestBody,
       });
+
+      const payload = await apiResp.json().catch(() => null);
+      if (!apiResp.ok) {
+        lastError = payload?.error?.message || `Gemini API returned HTTP ${apiResp.status}.`;
+        lastStatus = apiResp.status >= 500 ? 502 : apiResp.status;
+        // Retry next lightweight model on transient overload/rate-limit/unavailable errors
+        if ([429, 500, 502, 503, 504, 404].includes(apiResp.status)) {
+          continue;
+        }
+        return res.status(lastStatus).json({ error: lastError });
+      }
+
+      const parts = payload?.candidates?.[0]?.content?.parts || [];
+      const modelText = parts.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n').trim();
+      const parsed = extractJsonObject(modelText);
+
+      if (!parsed) {
+        lastError = 'AI response could not be parsed. Please try again or enter the date manually.';
+        lastStatus = 502;
+        continue;
+      }
+
+      const candidates = sanitizeCandidates(parsed.dates);
+      const rawText = typeof parsed.rawText === 'string' ? parsed.rawText.trim().slice(0, 240) : '';
+
+      return res.status(200).json({
+        text: rawText,
+        confidence: candidates.length > 0 ? 95 : 0,
+        candidates,
+        source: 'gemini',
+        model,
+      });
+    } catch (err) {
+      if (err?.name === 'AbortError') {
+        lastError = `AI scan timed out on ${model}.`;
+        lastStatus = 504;
+        continue;
+      }
+      lastError = err?.message || 'Failed to contact AI vision service.';
+      lastStatus = 502;
+    } finally {
+      clearTimeout(timer);
     }
-
-    const candidates = sanitizeCandidates(parsed.dates);
-    const rawText = typeof parsed.rawText === 'string' ? parsed.rawText.trim().slice(0, 240) : '';
-
-    return res.status(200).json({
-      text: rawText,
-      confidence: candidates.length > 0 ? 95 : 0,
-      candidates,
-      source: 'gemini',
-      model,
-    });
-  } catch (err) {
-    return res.status(502).json({
-      error: err?.message || 'Failed to contact AI vision service.',
-    });
   }
+
+  return res.status(lastStatus).json({ error: lastError });
 }

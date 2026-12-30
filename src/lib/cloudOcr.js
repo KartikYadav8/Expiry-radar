@@ -9,8 +9,8 @@ export function prepareImageBase64(
   {
     rotation = 0,
     crop = { x: 0, y: 0, w: 1, h: 1 },
-    maxWidth = 1024,
-    quality = 0.85,
+    maxWidth = 800,
+    quality = 0.78,
   } = {}
 ) {
   const normRot = ((rotation % 360) + 360) % 360;
@@ -61,11 +61,25 @@ export async function scanImageWithCloudOcr(
 ) {
   const { imageBase64, mimeType } = prepareImageBase64(imageEl, { rotation, crop });
 
-  const resp = await fetch('/api/scan-date', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imageBase64, mimeType, dateOrder: order }),
-  });
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 18000);
+
+  let resp;
+  try {
+    resp = await fetch('/api/scan-date', {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, mimeType, dateOrder: order }),
+    });
+  } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw new Error('AI scan timed out after 18 seconds. Please try again or enter the date manually.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const data = await resp.json().catch(() => null);
   if (!resp.ok) {
@@ -79,7 +93,7 @@ export async function scanImageWithCloudOcr(
     text: data?.text || '',
     confidence: typeof data?.confidence === 'number' ? data.confidence : 95,
     candidates: Array.isArray(data?.candidates) ? data.candidates : [],
-    passUsed: 'Gemini Vision AI',
+    passUsed: data?.model ? `Gemini AI (${data.model})` : 'Gemini Vision AI',
     usedFallbackPass: true,
     source: 'gemini',
   };
