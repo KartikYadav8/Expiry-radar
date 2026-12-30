@@ -4,6 +4,7 @@ import {
   Upload,
   RotateCw,
   ScanText,
+  Sparkles,
   CheckCircle2,
   AlertCircle,
   SlidersHorizontal,
@@ -12,6 +13,7 @@ import {
   ThumbsDown,
 } from 'lucide-react';
 import { loadImageElement, preprocessImageToCanvas, scanImageMultiPass } from '../lib/ocr.js';
+import { scanImageWithCloudOcr } from '../lib/cloudOcr.js';
 import { extractDatesFromText } from '../lib/dateParser.js';
 import { formatDisplayDate } from '../lib/expiry.js';
 
@@ -38,6 +40,7 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
   const [dateOrder, setDateOrder] = useState('DMY');
 
   const [scanning, setScanning] = useState(false);
+  const [aiScanning, setAiScanning] = useState(false);
   const [progress, setProgress] = useState({ status: '', progress: 0 });
   const [scanResult, setScanResult] = useState(null); // { text, confidence, candidates, error }
   const [selectedIso, setSelectedIso] = useState('');
@@ -87,9 +90,9 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
     ctx.drawImage(processed, 0, 0);
   }, [imageEl, rotation, contrast, threshold, stripCrop, customCrop, invertColors, dotMatrixMode]);
 
-  // Re-parse candidates when date order changes after a scan
+  // Re-parse candidates when date order changes after a local OCR scan
   useEffect(() => {
-    if (!scanResult?.text) return;
+    if (!scanResult?.text || scanResult?.source === 'gemini') return;
     const updated = extractDatesFromText(scanResult.text, dateOrder);
     setScanResult((prev) => ({ ...prev, candidates: updated }));
     if (updated.length > 0) {
@@ -219,6 +222,38 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
     }
   };
 
+  const handleRunAiScan = async () => {
+    if (!imageEl || scanning || aiScanning) return;
+    setAiScanning(true);
+    setScanResult(null);
+    setSelectedIso('');
+    setLoggedOutcome(false);
+    setProgress({ status: 'Reading date with Gemini Vision AI…', progress: 0.45 });
+
+    try {
+      const result = await scanImageWithCloudOcr(imageEl, {
+        rotation,
+        crop: activeCrop,
+        order: dateOrder,
+      });
+      setProgress({ status: 'Done!', progress: 1 });
+      setScanResult(result);
+      if (result.candidates.length > 0) {
+        setSelectedIso(applyMonthRule(result.candidates[0], monthRule));
+      }
+    } catch (err) {
+      setScanResult({
+        text: '',
+        candidates: [],
+        error:
+          err?.message ||
+          'AI scan could not run right now. Check GEMINI_API_KEY in Vercel or enter the date manually.',
+      });
+    } finally {
+      setAiScanning(false);
+    }
+  };
+
   const activeCandidate = scanResult?.candidates?.find(
     (c) => applyMonthRule(c, monthRule) === selectedIso || c.iso === selectedIso
   );
@@ -295,8 +330,9 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
     <div className="panel">
       <h2 className="section-heading">Scan expiry date</h2>
       <p className="section-desc">
-        Take a clear, close-up photo of the printed date. Images stay on your device and are
-        never saved automatically — you always confirm the date first.
+        Take a clear, close-up photo of the printed date. Standard scan runs on your device. For
+        curved bottles, dot-matrix ink, or shiny cans, tap <strong>AI scan</strong> to send a
+        resized copy to the server for reading. You always confirm the date before saving.
       </p>
 
       <input
@@ -492,17 +528,30 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
             </div>
           </div>
 
-          <button
-            type="button"
-            className="btn btn-primary btn-lg btn-block"
-            onClick={handleRunScan}
-            disabled={scanning}
-          >
-            <ScanText size={19} />
-            {scanning ? 'Scanning…' : 'Read date from photo'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-lg"
+              style={{ flex: 1, minWidth: 180 }}
+              onClick={handleRunScan}
+              disabled={scanning || aiScanning}
+            >
+              <ScanText size={19} />
+              {scanning ? 'Scanning…' : 'Read date (local)'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-lg"
+              style={{ flex: 1, minWidth: 160 }}
+              onClick={handleRunAiScan}
+              disabled={scanning || aiScanning}
+            >
+              <Sparkles size={18} />
+              {aiScanning ? 'Reading…' : 'AI scan (Gemini)'}
+            </button>
+          </div>
 
-          {scanning && (
+          {(scanning || aiScanning) && (
             <div style={{ marginTop: 10 }}>
               <div className="progress-bar">
                 <div
@@ -550,7 +599,21 @@ export default function OcrScanner({ onConfirmDate, onFallbackManual, onLogScanR
                     </p>
                   )}
                   <div className="alert-actions">
-                    <button type="button" className="btn btn-sm btn-primary" onClick={() => onFallbackManual()}>
+                    {scanResult.source !== 'gemini' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={handleRunAiScan}
+                        disabled={aiScanning}
+                      >
+                        <Sparkles size={14} /> Try AI scan (Gemini)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${scanResult.source === 'gemini' ? 'btn-primary' : ''}`}
+                      onClick={() => onFallbackManual()}
+                    >
                       Type date manually
                     </button>
                   </div>
